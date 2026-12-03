@@ -1,11 +1,14 @@
 package vn.rikkei.libra.loan;
 
 import java.time.LocalDate;
+import java.util.List;
+import java.util.Locale;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.rikkei.libra.book.Book;
 import vn.rikkei.libra.book.BookRepository;
+import vn.rikkei.libra.common.BadRequestException;
 import vn.rikkei.libra.common.BusinessException;
 import vn.rikkei.libra.common.ResourceNotFoundException;
 
@@ -50,5 +53,43 @@ public class LoanService {
         Book book = loan.getBook();
         book.setAvailableCopies(book.getAvailableCopies() + 1);
         return LoanResponse.from(loan);
+    }
+
+    public LoanResponse renew(Long loanId) {
+        Loan loan = loanRepository.findById(loanId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lượt mượn id=" + loanId));
+        if (loan.getReturnedAt() != null) {
+            throw new BusinessException(HttpStatus.CONFLICT, "ALREADY_RETURNED", "Lượt mượn này đã trả sách");
+        }
+        if (loan.getDueDate().isBefore(LocalDate.now())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "OVERDUE", "Lượt mượn đã quá hạn");
+        }
+        if (loan.getRenewCount() >= 2) {
+            throw new BusinessException(HttpStatus.CONFLICT, "RENEW_LIMIT", "Đã gia hạn tối đa 2 lần");
+        }
+        loan.setDueDate(loan.getDueDate().plusDays(7));
+        loan.setRenewCount(loan.getRenewCount() + 1);
+        return LoanResponse.from(loan);
+    }
+
+    public List<ReaderLoanResponse> readerLoans(String email, String status) {
+        LoanStatus requestedStatus = parseStatus(status);
+        LocalDate today = LocalDate.now();
+        return loanRepository.findByReaderEmailOrderByDueDateAscIdAsc(email.trim().toLowerCase(Locale.ROOT))
+                .stream()
+                .map(loan -> ReaderLoanResponse.from(loan, today))
+                .filter(loan -> requestedStatus == null || loan.status() == requestedStatus)
+                .toList();
+    }
+
+    private LoanStatus parseStatus(String status) {
+        if (status == null) {
+            return null;
+        }
+        try {
+            return LoanStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("status phải là ACTIVE, OVERDUE hoặc RETURNED");
+        }
     }
 }
